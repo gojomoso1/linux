@@ -269,8 +269,37 @@ MODULE_PARM_DESC(write_queues,
 	"Number of queues to use for writes. If not set, reads and writes "
 	"will share a queue set.");
 
+static bool poll_queues_overridden;
 static unsigned int poll_queues;
-module_param_cb(poll_queues, &io_queue_count_ops, &poll_queues, 0644);
+
+static unsigned int nvme_effective_poll_queues(void)
+{
+	if (!poll_queues_overridden && IS_ENABLED(CONFIG_SUSPEND) &&
+	    dmi_match(DMI_BOARD_VENDOR, "ASRock") &&
+	    dmi_match(DMI_BOARD_NAME, "AMD BC-250"))
+		return 1;
+	return poll_queues;
+}
+
+static int poll_queues_set(const char *val, const struct kernel_param *kp)
+{
+	int ret = io_queue_count_ops.set(val, kp);
+
+	if (!ret)
+		poll_queues_overridden = true;
+	return ret;
+}
+
+static int poll_queues_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "%u\n", nvme_effective_poll_queues());
+}
+
+static const struct kernel_param_ops poll_queue_count_ops = {
+	.set = poll_queues_set,
+	.get = poll_queues_get,
+};
+module_param_cb(poll_queues, &poll_queue_count_ops, &poll_queues, 0644);
 MODULE_PARM_DESC(poll_queues, "Number of queues to use for polled IO.");
 
 static bool noacpi;
@@ -2970,7 +2999,7 @@ static int nvme_setup_io_queues(struct nvme_dev *dev)
 	 * stable values to work with.
 	 */
 	dev->nr_write_queues = write_queues;
-	dev->nr_poll_queues = poll_queues;
+	dev->nr_poll_queues = nvme_effective_poll_queues();
 
 	if (dev->ctrl.tagset) {
 		/*
@@ -3703,7 +3732,7 @@ static struct nvme_dev *nvme_pci_alloc_dev(struct pci_dev *pdev,
 	mutex_init(&dev->shutdown_lock);
 
 	dev->nr_write_queues = write_queues;
-	dev->nr_poll_queues = poll_queues;
+	dev->nr_poll_queues = nvme_effective_poll_queues();
 	dev->nr_allocated_queues = nvme_max_io_queues(dev) + 1;
 	dev->queues = kcalloc_node(dev->nr_allocated_queues,
 			sizeof(struct nvme_queue), GFP_KERNEL, node);
